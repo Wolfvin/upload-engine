@@ -129,6 +129,27 @@ so read the ratio, not the decimals.
 the stall on the real path was seen on downloads, not uploads. In a browser, XHR progress events are what feed the watchdog;
 that path is covered by unit tests with a fake transport, not yet against a real browser on the real path.
 
+## 2026-10-18 — where is the weak link: the VPS, Cloudflare, or the route?
+
+Both ends are in Jakarta (`ipinfo` on the VPS: Hostinger, AS47583, Jakarta), yet from the owner's machine:
+
+- `ping` 30 packets: **avg 118 ms (58–159 ms), 2 lost (6%)**.
+- `tracert`: first hops 2–3 ms, then 13 ms at `119.11.187.25`, then **86–162 ms from `119.11.186.76`/`36.50.66.110`** onward, until Hostinger's own
+  network (`182.23.9.142` → `2.25.25.12` → VPS). A Jakarta-to-Jakarta path that picks up 100+ ms in the middle is a detour.
+- Reverse path (`tracepath` from the VPS to the owner's IP): 3 ms inside Hostinger, then a 118 ms hop (`218.100.36.56`) before reaching the owner's ISP — also a detour.
+- The VPS itself is fine: idle (load 0.00), 33 MB/s outbound to a Cloudflare test file, KVM guest, Ubuntu 24.04, 56 pending package updates.
+
+**Reading.** The machine is not the problem; the *route* between this ISP and Hostinger's Jakarta network is (high RTT + loss). With a TCP rule of thumb
+(Mathis: rate ≈ MSS / (RTT·√loss)) 1460 B / (0.118 s · √0.06) ≈ **50 KB/s per flow** — the same order as the 20–37 KB/s stalls observed. One 30-packet sample,
+so treat it as an explanation that fits, not proof. Cloudflare is the workaround that works because its edge (SIN) peers with the same ISP better.
+
+**Cannot be separated from one vantage point:** whether the bad hop belongs to the owner's ISP/transit or to Hostinger. Test: run the same probe from a different ISP
+(phone hotspot on another carrier): fast there ⇒ this ISP's routing; slow there too ⇒ Hostinger's side.
+
+**VPS-side lever that exists:** `tcp_bbr` is available as a module (`tcp_bbr.ko.zst`; kernel 6.8) but not loaded (`tcp_available_congestion_control = reno cubic`). BBR does not
+treat loss as congestion, so for *server → client* traffic (viewers downloading the deck, SSE) it typically holds much more throughput on a lossy path than CUBIC. It does nothing
+for client → server uploads (the sender there is the client's OS). Not applied; it is a server setting for the owner to decide.
+
 ## Defects found by the tests (kept so they are not reintroduced)
 
 - Two chunks of the same file arriving at once lost one range: the per-file lock was created per request instead of being
