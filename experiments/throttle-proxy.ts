@@ -12,6 +12,21 @@ export interface ThrottleOptions {
   latencyMs?: number;
   /** Models a path that punishes parallel flows (observed to a real VPS): with more than `above` live connections the shared cap is divided by `factor`. */
   collapse?: { above: number; factor: number };
+  /** Each new connection hangs for `ms` with probability `probability` before moving a byte (observed on the real path: 0 bytes for 15+ s, then a fresh connection at full speed). */
+  blackhole?: { probability: number; ms: number };
+  /** Seed for the random draws (reproducible runs). */
+  seed?: number;
+}
+
+/** Small seeded PRNG (mulberry32) so a bench repeat can be reproduced. */
+function prng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -19,15 +34,19 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export function startThrottleProxy(targetPort: number, o: ThrottleOptions): Promise<{ port: number; close(): Promise<void> }> {
   let globalFree = 0;
   let live = 0;
+  const rand = prng(o.seed ?? 1);
   const server = net.createServer((client) => {
     const upstream = net.connect(targetPort, '127.0.0.1');
     live++;
     client.on('close', () => { live--; });
     let connFree = 0;
+    const stuck = o.blackhole && rand() < o.blackhole.probability ? o.blackhole.ms : 0;
+    let stuckDone = stuck === 0;
     let queue = Promise.resolve();
     client.on('data', (chunk: Buffer) => {
       client.pause();
       queue = queue.then(async () => {
+        if (!stuckDone) { await sleep(stuck); stuckDone = true; }
         // Cut into 16 KiB pieces so the shaping is smooth rather than bursty.
         for (let off = 0; off < chunk.length; off += 16 * 1024) {
           const piece = chunk.subarray(off, Math.min(chunk.length, off + 16 * 1024));

@@ -7,7 +7,9 @@
 // @MUTATES:  none locally; the server's staging folder
 // @BEHAVIOR: begin tells what the server already has, so complete files are skipped and partial files only get their
 //            missing byte ranges. Work is cut into tasks (a small file, or one chunk of a big one) that run through a
-//            pool whose size is fixed or chosen by AdaptiveController from the measured total rate. A failed request
+//            pool whose size is fixed or chosen by AdaptiveController from the measured total rate. A request that makes
+//            no progress for `stallMs` is aborted and retried on a fresh connection (measured on a real path: a request
+//            would sit at 0 bytes for 15+ s while the next one on a new connection ran at full speed). A failed request
 //            is retried with backoff when it was the network or a 5xx; a finished file whose hash does not match is
 //            sent again once. Any final failure frees the server lock but keeps what arrived, so calling this again
 //            with the same files resumes.
@@ -46,6 +48,8 @@ export interface UploadOptions {
   chunkedFromBytes?: number;
   retries?: number;
   windowMs?: number;
+  /** Abort and retry a request whose body makes no progress for this long (ms). Default 8000; 0 disables. */
+  stallMs?: number;
   signal?: AbortSignal;
   onProgress?: (p: Progress) => void;
   transport?: Transport;
@@ -60,7 +64,7 @@ const realSleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resol
   signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
 });
 
-const retryable = (e: unknown) => e instanceof UploadClientError && (e.code === 'network_error' || e.status >= 500 || e.status === 408);
+const retryable = (e: unknown) => e instanceof UploadClientError && (e.code === 'network_error' || e.code === 'stalled' || e.status >= 500 || e.status === 408);
 
 export async function uploadPackage<R extends Record<string, unknown> = Record<string, unknown>>(o: UploadOptions): Promise<R> {
   const transport = o.transport ?? defaultTransport();
@@ -68,6 +72,7 @@ export async function uploadPackage<R extends Record<string, unknown> = Record<s
   const chunkedFrom = o.chunkedFromBytes ?? DEFAULTS.chunkedFromBytes;
   const retries = o.retries ?? 5;
   const windowMs = o.windowMs ?? 1500;
+  const stallMs = transport.reportsProgress ? (o.stallMs ?? 8000) : 0; // without progress events a slow upload would look stalled
   const sleep = o.sleep ?? realSleep;
   const maxConnections = o.maxConcurrency ?? 8;
 
@@ -78,7 +83,29 @@ export async function uploadPackage<R extends Record<string, unknown> = Record<s
   const signal = inner.signal;
 
   const send = async (method: 'POST' | 'PUT' | 'DELETE', path: string, body?: Blob | string, extra: Record<string, string> = {}, onBytes?: (n: number) => void) => {
-    const r = await transport.request({ method, url: o.endpoint + path, headers: { ...o.headers?.(), ...extra }, body, onBytes, signal });
+    const size = body === undefined ? 0 : typeof body === 'string' ? body.length : body.size;
+    const attempt = new AbortController();
+    const forward = () => attempt.abort();
+    signal.addEventListener('abort', forward, { once: true });
+    let stalled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Progress resets the clock; once the whole body is sent we wait for the answer, which gets twice the grace.
+    const arm = (sent: number) => {
+      if (!stallMs) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => { stalled = true; attempt.abort(); }, sent >= size ? stallMs * 2 : stallMs);
+    };
+    arm(0);
+    let r;
+    try {
+      r = await transport.request({ method, url: o.endpoint + path, headers: { ...o.headers?.(), ...extra }, body, onBytes: (n) => { arm(n); onBytes?.(n); }, signal: attempt.signal });
+    } catch (e) {
+      if (stalled && !signal.aborted) throw new UploadClientError(0, 'stalled');
+      throw e;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', forward);
+    }
     if (r.status < 200 || r.status >= 300) throw new UploadClientError(r.status, typeof r.json.error === 'string' ? r.json.error : 'request_failed', r.json);
     return r.json;
   };
@@ -89,7 +116,8 @@ export async function uploadPackage<R extends Record<string, unknown> = Record<s
       } catch (e) {
         if (signal.aborted) throw new UploadClientError(0, 'upload_cancelled');
         if (attempt >= retries || !retryable(e)) throw e;
-        await sleep(Math.min(8000, 1000 * 2 ** attempt), signal);
+        // A stalled request says nothing about the server: the next try goes out at once on a fresh connection.
+        if (!(e instanceof UploadClientError && e.code === 'stalled' && attempt < 3)) await sleep(Math.min(8000, 1000 * 2 ** attempt), signal);
       }
     }
   };

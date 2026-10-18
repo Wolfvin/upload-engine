@@ -104,6 +104,39 @@ describe('client: uploadPackage against the real server', () => {
     assert.equal(h.engine.isUploading('k1'), false);
   });
 
+  it('a request that makes no progress is aborted and retried on a fresh connection', async () => {
+    const f = file(randomBytes(2 * 1024 * 1024 + 5));
+    let hung = 0;
+    const transport: Transport = {
+      reportsProgress: true,
+      request(init) {
+        if (init.url.includes('/chunk') && hung < 2) {
+          hung++;
+          init.onBytes?.(10); // a little goes out, then nothing: the connection is stuck
+          return new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new UploadClientError(0, 'upload_cancelled'))));
+        }
+        return nodeTransport.request(init);
+      },
+    };
+    const r = await uploadPackage<{ count: number }>({ ...base(), transport, files: [f], commit: commit([f.id]), concurrency: 1, stallMs: 80 });
+    assert.equal(r.count, 1);
+    assert.equal(hung, 2);
+  });
+
+  it('stall detection is off for transports that cannot report progress (a slow upload must not look stalled)', async () => {
+    const f = file(randomBytes(300 * 1024));
+    let aborted = 0;
+    const transport: Transport = {
+      async request(init) {
+        init.signal?.addEventListener('abort', () => { aborted++; });
+        await new Promise((r) => setTimeout(r, 150)); // longer than stallMs, but there is no progress channel
+        return nodeTransport.request(init);
+      },
+    };
+    await uploadPackage({ ...base(), transport, files: [f], commit: commit([f.id]), concurrency: 1, stallMs: 50 });
+    assert.equal(aborted, 0);
+  });
+
   it('reports progress that ends at the total', async () => {
     const f = file(randomBytes(2.5 * 1024 * 1024));
     const seen: number[] = [];

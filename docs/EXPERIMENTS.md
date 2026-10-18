@@ -101,6 +101,34 @@ Full bench with the new default (single runs; noisy as before):
 **Not proven:** upload (client → VPS) on the real path; everything above is download or small-file traffic. The pattern is
 likely similar (same route) but is unmeasured. A real upload probe needs a sink route deployed on the host.
 
+## 2026-10-18 — the real path stalls instead of just being slow: a stall watchdog
+
+**Observation (real path, downloads from the VPS, owner's machine).** Eight 8 MB fetches in a row: fetch 1–3 got **0 bytes in 15 s**,
+4–5 ran at 2.6–2.9 MB/s, 6–7 got 0 bytes again, 8 ran at 4 MB/s. After 70 s idle one fetch moved 8.3 MB in 1.6 s (5.2 MB/s).
+So the path is not uniformly slow: **it alternates between full speed and a dead connection**, and a request that
+lands on a dead connection just waits. Without a watchdog that wait is the whole TCP/Apache timeout (minutes).
+
+**Change.** `uploadPackage` now aborts a request that makes no progress for `stallMs` (default 8 s; progress = bytes leaving
+the socket, so a slow-but-moving upload is never touched) and retries it **at once on a fresh connection** (the first 3
+stalled retries have no backoff). Only for transports that report progress (XHR, Node); `fetch` cannot, so it is off there.
+The server needs nothing: a chunk is recorded only after its whole body arrived, so an aborted chunk is simply sent again.
+
+**Bench, scenario D** (simulation: 3 MB/s path, 1 in 3 new connections hangs for 20 s before moving a byte, 12 MB file, 2 MB chunks,
+4 seeded runs each, same random draws for every strategy at the same run number):
+
+| strategy | no watchdog (mean s) | watchdog 4 s (mean s) | speed-up |
+|---|---|---|---|
+| 1 connection | 61.3 (46.4, 46.4, 66.2, 86.3) | 22.3 (14.3, 22.2, 30.4, 22.3) | 2.7× |
+| 4 connections | 27.2 (22.4, 21.5, 41.5, 23.2) | 13.1 (6.4, 13.5, 25.3, 7.2) | 2.1× |
+| adaptive | 33.9 (23.1, 25.0, 43.1, 44.4) | 15.9 (7.1, 16.8, 27.3, 12.5) | 2.1× |
+
+Best vs plain single connection without watchdog: **61.3 s → 13.1 s (4.7× faster)**. Run-to-run spread is large (the draws are random),
+so read the ratio, not the decimals.
+
+**Limits.** The stall *probability* and *duration* in the simulation are guesses shaped by the observation above, not measurements;
+the stall on the real path was seen on downloads, not uploads. In a browser, XHR progress events are what feed the watchdog;
+that path is covered by unit tests with a fake transport, not yet against a real browser on the real path.
+
 ## Defects found by the tests (kept so they are not reintroduced)
 
 - Two chunks of the same file arriving at once lost one range: the per-file lock was created per request instead of being

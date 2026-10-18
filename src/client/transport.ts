@@ -24,6 +24,8 @@ export interface Reply {
 }
 
 export interface Transport {
+  /** True when `onBytes` reports bytes as they leave (needed for stall detection; fetch cannot). */
+  readonly reportsProgress?: boolean;
   /** Resolves for any HTTP status; rejects with `UploadClientError('network_error')` when nothing came back, `upload_cancelled` on abort. */
   request(init: RequestInit2): Promise<Reply>;
 }
@@ -51,6 +53,7 @@ export const fetchTransport: Transport = {
 };
 
 export const xhrTransport: Transport = {
+  reportsProgress: true,
   request({ method, url, headers, body, onBytes, signal }) {
     return new Promise<Reply>((resolve, reject) => {
       const x = new XMLHttpRequest();

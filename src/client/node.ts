@@ -9,6 +9,7 @@ import { UploadClientError, type Reply, type RequestInit2, type Transport } from
 const SLICE = 64 * 1024;
 
 export const nodeTransport: Transport = {
+  reportsProgress: true,
   request({ method, url, headers, body, onBytes, signal }: RequestInit2): Promise<Reply> {
     return new Promise<Reply>((resolve, reject) => {
       const u = new URL(url);
