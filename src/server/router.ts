@@ -112,7 +112,7 @@ export function createUploadRouter<R extends Record<string, unknown> = Record<st
     return id;
   };
 
-  const router = Router();
+  const router = Router({ mergeParams: true }); // so a host can mount it under a path with params (/sessions/:code/deck)
 
   router.post('/begin', wrap(async (req, res) => {
     const target = await opts.resolve(req);
