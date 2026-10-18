@@ -150,6 +150,25 @@ so treat it as an explanation that fits, not proof. Cloudflare is the workaround
 treat loss as congestion, so for *server → client* traffic (viewers downloading the deck, SSE) it typically holds much more throughput on a lossy path than CUBIC. It does nothing
 for client → server uploads (the sender there is the client's OS). Not applied; it is a server setting for the owner to decide.
 
+## 2026-10-18 — BBR enabled on the VPS (applied by the owner), download direction
+
+Applied by the owner: `modprobe tcp_bbr`, `/etc/modules-load.d/bbr.conf`, `/etc/sysctl.d/99-bbr.conf` (`default_qdisc=fq`, `tcp_congestion_control=bbr`).
+Checked afterwards on the VPS: live value `bbr`, `tcp_bbr` loaded, persisted in both files, nothing later in `sysctl.d` overrides it. (Sockets that
+were already open keep their old algorithm; new ones use BBR.)
+
+Same measurement as before from the owner's PC (5 MB of the same 8.3 MB file; 1 stream, then 2 parallel 2.5 MB ranges), 4 runs:
+
+| | 1 stream | 2 parallel streams |
+|---|---|---|
+| **before BBR** (earlier today, 2 MB ranges) | 1.6–1.7 MB/s (and 0 bytes for 15 s in several runs) | **0.14–0.17 MB/s in 3 of 3 runs** (collapse) |
+| **after BBR** | 3.0 / 4.3 / 4.9 / 5.0 MB/s | 5.3 / 5.7 / 6.3 / 4.6 MB/s — **no collapse, no stall in 4 runs** |
+
+**Reading and limits.** The change that matters is that two parallel flows no longer collapse and no request stalled — what BBR is expected to do on a lossy path
+(it does not treat loss as congestion). It is **not a controlled A/B**: the path varies by the hour (single streams also reached 2.6–5 MB/s on earlier good runs),
+so the single-stream gain is not established; the 2-stream pattern is the stronger signal. BBR changes the server's *sending*, i.e. downloads (viewers fetching a
+deck); uploads from the browser are sent by the client's OS and are not affected by it. To make it a real A/B the owner can flip
+`sysctl -w net.ipv4.tcp_congestion_control=cubic` for a few minutes, rerun the probe, and flip back.
+
 ## Defects found by the tests (kept so they are not reintroduced)
 
 - Two chunks of the same file arriving at once lost one range: the per-file lock was created per request instead of being
