@@ -21,6 +21,10 @@ that kept dropping), extracted here so it can be experimented on in isolation an
 - **Atomic swap.** A new version is assembled in a staging folder and replaces the live one in two renames, after your
   validation hook accepts it. A failed upload leaves the old version serving.
 - **Retries** network errors and 5xx with backoff; never retries a 4xx.
+- **Stall watchdog.** A request that makes no progress for `stallMs` (default 8 s) is aborted and retried at once on a fresh connection
+  (on the real path a request would sit at 0 bytes for 15+ s while the next one ran at full speed).
+- **`resilientRequest`**: the same watchdog + retry for an *ordinary single request* (a form post, one photo) without the package protocol.
+  It will not retry a POST whose body was fully sent (that could create the thing twice) unless you say `idempotent: true`.
 
 ## Shape
 

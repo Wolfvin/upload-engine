@@ -12,9 +12,11 @@ export interface RequestInit2 {
   method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   url: string;
   headers: Record<string, string>;
-  body?: Blob | string;
+  body?: Blob | string | FormData;
   /** Called with the bytes of this request's body sent so far (best effort). */
   onBytes?: (sent: number) => void;
+  /** Called once the whole body has left (the request is now waiting for the answer). */
+  onSent?: () => void;
   signal?: AbortSignal;
 }
 
@@ -43,7 +45,7 @@ export const fetchTransport: Transport = {
   async request({ method, url, headers, body, onBytes, signal }) {
     try {
       const res = await fetch(url, { method, headers, body, signal });
-      onBytes?.(typeof body === 'string' ? body.length : (body?.size ?? 0));
+      onBytes?.(typeof body === 'string' ? body.length : typeof Blob !== 'undefined' && body instanceof Blob ? body.size : 0);
       return { status: res.status, json: parse(await res.text()) };
     } catch (e) {
       if (signal?.aborted) throw new UploadClientError(0, 'upload_cancelled');
@@ -54,12 +56,14 @@ export const fetchTransport: Transport = {
 
 export const xhrTransport: Transport = {
   reportsProgress: true,
-  request({ method, url, headers, body, onBytes, signal }) {
+  request(init) {
+    const { method, url, headers, body, onBytes, signal } = init;
     return new Promise<Reply>((resolve, reject) => {
       const x = new XMLHttpRequest();
       x.open(method, url);
       for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
       x.upload.onprogress = (e) => onBytes?.(e.loaded);
+      x.upload.onload = () => init.onSent?.();
       x.onload = () => resolve({ status: x.status, json: parse(x.responseText) });
       x.onerror = () => reject(new UploadClientError(0, 'network_error'));
       x.onabort = () => reject(new UploadClientError(0, 'upload_cancelled'));

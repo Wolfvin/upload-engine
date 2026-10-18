@@ -1,6 +1,8 @@
 // @WHAT: Public entry of the client side of upload-engine (browser and Node)
 export { uploadPackage } from './upload';
 export type { Progress, UploadFile, UploadOptions } from './upload';
+export { resilientRequest } from './request';
+export type { ResilientRequestOptions } from './request';
 export { AdaptiveController } from './adaptive';
 export type { AdaptiveOptions } from './adaptive';
 export { defaultTransport, fetchTransport, UploadClientError, xhrTransport } from './transport';

@@ -32,7 +32,8 @@ describe('client: uploadPackage against the real server', () => {
         const fault = breakIf?.(init.method, init.url, n++);
         if (fault === 'drop') throw new UploadClientError(0, 'network_error');
         if (fault === 'half' && init.body && typeof init.body !== 'string') {
-          await nodeTransport.request({ ...init, body: init.body.slice(0, Math.floor(init.body.size / 2)) }).catch(() => undefined);
+          const whole = init.body as Blob;
+          await nodeTransport.request({ ...init, body: whole.slice(0, Math.floor(whole.size / 2)) }).catch(() => undefined);
           throw new UploadClientError(0, 'network_error');
         }
         return nodeTransport.request(init);

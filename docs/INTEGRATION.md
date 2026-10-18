@@ -34,3 +34,30 @@ await uploadPackage({
 - `files[i].id` should be `await contentId(blob)` so the server can verify finished chunked files; any `[a-z0-9]{1,16}` works but is not verified.
 - In a browser the default transport is XHR (real upload progress). In Node pass `transport: nodeTransport` from `upload-engine/client/node`.
 - After a failure or `AbortController.abort()` just call `uploadPackage` again with the same files: it resumes.
+
+## One ordinary request instead of a package (a form post, one photo)
+
+No server router needed — only the client half, in front of whatever endpoint you already have:
+
+```ts
+import { resilientRequest, defaultTransport } from 'upload-engine/client';
+
+const form = new FormData();
+form.append('file', photo);
+const reply = await resilientRequest({
+  transport: defaultTransport(),           // XHR in a browser: real progress, so the stall watchdog works
+  method: 'POST',
+  url: '/api/things/42/photo',
+  headers: () => ({ Authorization: `Bearer ${token()}` }),
+  body: form,
+  onBytes: (sent) => setProgress(sent),
+  signal,
+});
+```
+
+- Stalled while still sending → retried on a fresh connection (the server cannot have the whole body).
+- POST whose body was fully sent then went quiet → **not** retried (it may have been processed). If your endpoint is safe to repeat
+  (it overwrites by key, or de-duplicates), pass `idempotent: true`.
+- PUT / DELETE / GET: network errors, stalls and 5xx are retried with backoff (1 s → 8 s, 5 tries); a 4xx never is.
+- With the `fetch` transport there is no progress channel, so the watchdog is off (a slow upload would look stalled).
+

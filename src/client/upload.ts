@@ -16,6 +16,7 @@
 
 import { DEFAULTS, ERR, missingChunks, sumRanges, type BeginReply, type Range } from '../protocol';
 import { AdaptiveController } from './adaptive';
+import { attempt, retrying } from './request';
 import { defaultTransport, UploadClientError, type Transport } from './transport';
 
 export interface UploadFile {
@@ -59,13 +60,6 @@ export interface UploadOptions {
 
 type Task = { file: UploadFile; range?: Range };
 
-const realSleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
-  const t = setTimeout(resolve, ms);
-  signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
-});
-
-const retryable = (e: unknown) => e instanceof UploadClientError && (e.code === 'network_error' || e.code === 'stalled' || e.status >= 500 || e.status === 408);
-
 export async function uploadPackage<R extends Record<string, unknown> = Record<string, unknown>>(o: UploadOptions): Promise<R> {
   const transport = o.transport ?? defaultTransport();
   const chunkBytes = o.chunkBytes ?? DEFAULTS.chunkBytes;
@@ -73,7 +67,7 @@ export async function uploadPackage<R extends Record<string, unknown> = Record<s
   const retries = o.retries ?? 5;
   const windowMs = o.windowMs ?? 1500;
   const stallMs = transport.reportsProgress ? (o.stallMs ?? 8000) : 0; // without progress events a slow upload would look stalled
-  const sleep = o.sleep ?? realSleep;
+  const sleep = o.sleep;
   const maxConnections = o.maxConcurrency ?? 8;
 
   const inner = new AbortController();
@@ -83,44 +77,12 @@ export async function uploadPackage<R extends Record<string, unknown> = Record<s
   const signal = inner.signal;
 
   const send = async (method: 'POST' | 'PUT' | 'DELETE', path: string, body?: Blob | string, extra: Record<string, string> = {}, onBytes?: (n: number) => void) => {
-    const size = body === undefined ? 0 : typeof body === 'string' ? body.length : body.size;
-    const attempt = new AbortController();
-    const forward = () => attempt.abort();
-    signal.addEventListener('abort', forward, { once: true });
-    let stalled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // Progress resets the clock; once the whole body is sent we wait for the answer, which gets twice the grace.
-    const arm = (sent: number) => {
-      if (!stallMs) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => { stalled = true; attempt.abort(); }, sent >= size ? stallMs * 2 : stallMs);
-    };
-    arm(0);
-    let r;
-    try {
-      r = await transport.request({ method, url: o.endpoint + path, headers: { ...o.headers?.(), ...extra }, body, onBytes: (n) => { arm(n); onBytes?.(n); }, signal: attempt.signal });
-    } catch (e) {
-      if (stalled && !signal.aborted) throw new UploadClientError(0, 'stalled');
-      throw e;
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', forward);
-    }
+    const r = await attempt(transport, { method, url: o.endpoint + path, headers: { ...o.headers?.(), ...extra }, body, onBytes, signal }, { stallMs, signal });
     if (r.status < 200 || r.status >= 300) throw new UploadClientError(r.status, typeof r.json.error === 'string' ? r.json.error : 'request_failed', r.json);
     return r.json;
   };
-  const withRetry = async <T>(fn: () => Promise<T>): Promise<T> => {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await fn();
-      } catch (e) {
-        if (signal.aborted) throw new UploadClientError(0, 'upload_cancelled');
-        if (attempt >= retries || !retryable(e)) throw e;
-        // A stalled request says nothing about the server: the next try goes out at once on a fresh connection.
-        if (!(e instanceof UploadClientError && e.code === 'stalled' && attempt < 3)) await sleep(Math.min(8000, 1000 * 2 ** attempt), signal);
-      }
-    }
-  };
+  // Every request of the protocol is safe to repeat (files and chunks are written at fixed names/offsets; the commit is validated again).
+  const withRetry = <T>(fn: () => Promise<T>): Promise<T> => retrying(fn, { retries, signal, sleep, idempotent: true });
 
   try {
     const begin = (await withRetry(() => send('POST', '/begin'))) as unknown as BeginReply;

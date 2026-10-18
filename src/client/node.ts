@@ -10,7 +10,7 @@ const SLICE = 64 * 1024;
 
 export const nodeTransport: Transport = {
   reportsProgress: true,
-  request({ method, url, headers, body, onBytes, signal }: RequestInit2): Promise<Reply> {
+  request({ method, url, headers, body, onBytes, onSent, signal }: RequestInit2): Promise<Reply> {
     return new Promise<Reply>((resolve, reject) => {
       const u = new URL(url);
       const lib = u.protocol === 'https:' ? https : http;
@@ -29,7 +29,7 @@ export const nodeTransport: Transport = {
 
       void (async () => {
         try {
-          const data = body === undefined ? Buffer.alloc(0) : typeof body === 'string' ? Buffer.from(body) : Buffer.from(await body.arrayBuffer());
+          const data = body === undefined ? Buffer.alloc(0) : typeof body === 'string' ? Buffer.from(body) : Buffer.from(await (body as Blob).arrayBuffer());
           req.setHeader('Content-Length', data.length);
           for (let off = 0; off < data.length; off += SLICE) {
             if (req.destroyed) return;
@@ -37,6 +37,7 @@ export const nodeTransport: Transport = {
             onBytes?.(Math.min(data.length, off + SLICE));
           }
           req.end();
+          onSent?.();
         } catch {
           req.destroy();
         }
