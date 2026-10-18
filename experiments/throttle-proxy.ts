@@ -10,14 +10,19 @@ export interface ThrottleOptions {
   global: number;
   /** Extra one-way delay in ms on the client→server direction. */
   latencyMs?: number;
+  /** Models a path that punishes parallel flows (observed to a real VPS): with more than `above` live connections the shared cap is divided by `factor`. */
+  collapse?: { above: number; factor: number };
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export function startThrottleProxy(targetPort: number, o: ThrottleOptions): Promise<{ port: number; close(): Promise<void> }> {
   let globalFree = 0;
+  let live = 0;
   const server = net.createServer((client) => {
     const upstream = net.connect(targetPort, '127.0.0.1');
+    live++;
+    client.on('close', () => { live--; });
     let connFree = 0;
     let queue = Promise.resolve();
     client.on('data', (chunk: Buffer) => {
@@ -29,7 +34,8 @@ export function startThrottleProxy(targetPort: number, o: ThrottleOptions): Prom
           const now = Date.now();
           const start = Math.max(now, connFree, globalFree);
           connFree = start + (piece.length / o.perConnection) * 1000;
-          globalFree = Math.max(now, globalFree) + (piece.length / o.global) * 1000;
+          const shared = o.collapse && live > o.collapse.above ? o.global / o.collapse.factor : o.global;
+          globalFree = Math.max(now, globalFree) + (piece.length / shared) * 1000;
           const wait = start - now + (o.latencyMs ?? 0);
           if (wait > 0) await sleep(wait);
           if (!upstream.destroyed) upstream.write(piece);

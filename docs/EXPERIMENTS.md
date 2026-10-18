@@ -63,6 +63,44 @@ sending fewer bytes, and — for downloads — a CDN/QUIC or a better congestion
 **Not measured (needs a probe route deployed on the host):** the real *upload* path with 1/2/4/8 connections. The download
 probe `experiments/probe-download.mjs` could not finish because the path degraded during the run; rerun it later.
 
+## 2026-10-18 — real path: parallel connections collapse on the direct VPS path, not through Cloudflare
+
+All from the owner's machine, same hour, `curl`, 2 MB ranges unless noted. Control = Cloudflare's speed endpoint.
+
+| path | 1 connection | 2 | 4 | 8 |
+|---|---|---|---|---|
+| **VPS direct** (fecttral.com, DNS-only, Apache HTTP/1.1) — aggregate KB/s, 3 runs | 1603 / 1633 / 1739 | 150 / 140 / 170 | 3842 / 96 / 410 | – |
+| **Cloudflare edge** (control) — aggregate KB/s | 3105 | 4423 | 4039 | 8070 |
+
+Same-files comparison through the *same VPS* (kaw81.com is proxied by Cloudflare, so one hostname can be fetched both
+ways: `curl --resolve kaw81.com:443:<origin ip>` bypasses it): 8 workers × 10 fetches of a 128 KB file —
+**via Cloudflare 838 and 1272 KB/s; direct to origin 230 and 242 KB/s** (3.5–5× slower direct).
+
+Other facts: VPS → internet is fast (33 MB/s from a Cloudflare test file), the VPS is idle (load 0.00), ping to it is
+normal (48–109 ms, 0% loss), the owner's connection to Cloudflare's edge delivers 6.3 MB/s. So the slow part is the
+route between this ISP and the VPS, and it behaves very differently for 1 vs several flows.
+
+**Consequences for the engine**
+
+1. **Parallel connections are not safe by default.** On the direct path 2 connections were ~10× *slower* than 1, three runs
+   out of three. A fixed "4 connections" default would have made things worse. The adaptive controller now **starts at 1**
+   (it used 4 for a while, on simulation evidence alone; the real path overruled that) and doubles only while the rate rises.
+2. **Scenario C of the bench models it** (a shared cap divided by 10 as soon as there is more than one connection):
+   1 connection 4.8 s, fixed 4 connections 40.1 s, **adaptive 9.1 s** (found that 2 hurt and held at 2→1…). Adaptive costs
+   ~2× the best choice here but avoids the 8× loss of the wrong fixed choice.
+3. **A CDN in front changes the picture** for this user: parallelism then scales (control above) — adaptive will use it.
+
+Full bench with the new default (single runs; noisy as before):
+
+| scenario | 1 | 2 | 4 | 8 | adaptive |
+|---|---|---|---|---|---|
+| A per-connection limited, 24 MB | 17.8 s | 9.1 | 4.9 | 3.5 | 5.4 (peak 8) |
+| B uplink-bound, 24 MB | 12.4 s | 9.0 | 8.5 | 8.2 | 8.9 (peak 8) |
+| C punishes parallel flows, 8 MB | 4.8 s | – | 40.1 | – | 9.1 (peak 2) |
+
+**Not proven:** upload (client → VPS) on the real path; everything above is download or small-file traffic. The pattern is
+likely similar (same route) but is unmeasured. A real upload probe needs a sink route deployed on the host.
+
 ## Defects found by the tests (kept so they are not reintroduced)
 
 - Two chunks of the same file arriving at once lost one range: the per-file lock was created per request instead of being

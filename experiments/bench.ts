@@ -19,6 +19,7 @@ const FILE_MB = Number(process.env.FILE_MB ?? 24);
 const SCENARIOS = [
   { name: 'per-connection limited (1.5 MB/s each, path 12 MB/s)', perConnection: 1.5 * MB, global: 12 * MB },
   { name: 'uplink-bound (path 3 MB/s, one connection could carry 12)', perConnection: 12 * MB, global: 3 * MB },
+  { name: 'punishes parallel flows (2 MB/s, but x10 slower once there is more than one connection) - what the direct VPS path did', perConnection: 2 * MB, global: 2 * MB, collapse: { above: 1, factor: 10 }, fileMB: 8, only: ['1 connection', '4 connections', 'adaptive'] },
 ] as const;
 const STRATEGIES: { label: string; concurrency: number | 'adaptive' }[] = [
   { label: '1 connection', concurrency: 1 },
@@ -45,10 +46,12 @@ async function main() {
 
   const results: unknown[] = [];
   for (const sc of SCENARIOS) {
-    const proxy = await startThrottleProxy(serverPort, sc);
-    console.log(`\n## ${sc.name}   (file ${FILE_MB} MB)`);
+    const proxy = await startThrottleProxy(serverPort, { ...sc });
+    const mb = 'fileMB' in sc ? sc.fileMB : FILE_MB;
+    console.log(`\n## ${sc.name}   (file ${mb} MB)`);
     for (const s of STRATEGIES) {
-      const data = randomBytes(FILE_MB * MB); // a fresh file each run, or the server would already have it
+      if ('only' in sc && !(sc.only as readonly string[]).includes(s.label)) continue;
+      const data = randomBytes(mb * MB); // a fresh file each run, or the server would already have it
       const f: UploadFile = { id: createHash('sha256').update(data).digest('hex').slice(0, 16), blob: new Blob([new Uint8Array(data)]) };
       let peak = 0;
       let last: Progress | undefined;
@@ -65,7 +68,7 @@ async function main() {
         onProgress: (p) => { peak = Math.max(peak, p.connections); last = p; },
       });
       const secs = (Date.now() - t0) / 1000;
-      const row = { scenario: sc.name, strategy: s.label, seconds: Number(secs.toFixed(1)), avgMBps: Number((FILE_MB / secs).toFixed(2)), peakConnections: peak, lastRateMBps: Number(((last?.bytesPerSec ?? 0) / MB).toFixed(2)) };
+      const row = { scenario: sc.name, strategy: s.label, seconds: Number(secs.toFixed(1)), avgMBps: Number((mb / secs).toFixed(2)), peakConnections: peak, lastRateMBps: Number(((last?.bytesPerSec ?? 0) / MB).toFixed(2)) };
       results.push(row);
       console.log(`${s.label.padEnd(15)} ${String(row.seconds).padStart(6)} s   ${String(row.avgMBps).padStart(5)} MB/s   peak connections ${peak}`);
     }

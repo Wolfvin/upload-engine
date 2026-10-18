@@ -125,7 +125,7 @@ export async function uploadPackage<R extends Record<string, unknown> = Record<s
     let lastWindowBytes = 0;
     let bytesPerSec = 0;
     const doneBytes = () => finished + [...inFlight.values()].reduce((n, v) => n + v, 0);
-    const controller = new AdaptiveController({ max: maxConnections, start: Math.min(4, maxConnections) });
+    const controller = new AdaptiveController({ max: maxConnections, start: 1 });
     const fixed = typeof o.concurrency === 'number' ? Math.max(1, Math.floor(o.concurrency)) : null;
     let limit = fixed ?? controller.limit;
     let running = 0;
