@@ -42,6 +42,27 @@ Scenario B — *uplink-bound*: 12 MB/s per connection but 3 MB/s for the whole p
 - Window length (1 s) vs noise; whether a smoothed rate (EWMA) steadies the decisions.
 - Chunk size: 2 MB here, 4 MB in Panggung. Bigger chunks = fewer round-trip gaps but coarser retry.
 
+## 2026-10-18 — is the server (language) the limit? No: ceiling vs the real path
+
+**Server ceiling** (`experiments/ceiling.ts`, localhost, no shaping, client and server in one Node process so this is a
+*lower* bound): 256 MB in 3.97 s = **64 MB/s** with 1 connection, 3.33 s = **77 MB/s** with 4.
+
+**Real path, measured from the owner's machine to the production VPS (fecttral.com → 72.62.126.87):**
+
+- Connect 0.14 s, TLS 0.23 s, first byte 0.31 s (RTT ≈ 135 ms). Plain HTTP/1.1 on Apache; the domain resolves straight to
+  the VPS — **no CDN in front**, so every viewer downloads from the VPS and every upload goes straight to it.
+- One download of an 8.3 MB file: **2.6 MB/s** at first; minutes later the same download crawled at **~30 KB/s**. On the
+  server the TCP connection to this client showed a send rate of ~84 kbit/s at rtt 134 ms while the VPS was idle
+  (load average 0.00): the path, not the server, was the limit, and it varies a lot over time.
+- VPS TCP congestion control: `cubic` (BBR not in `tcp_available_congestion_control`), `tcp_slow_start_after_idle=1`.
+
+**Reading.** The server ingests ~25–2000× faster than this path delivers. Rewriting it in Rust/Go/C++ cannot shorten a
+transfer that is waiting on a 0.03–2.6 MB/s path. The levers are on the path: how many connections, retrying cheaply,
+sending fewer bytes, and — for downloads — a CDN/QUIC or a better congestion controller on the server.
+
+**Not measured (needs a probe route deployed on the host):** the real *upload* path with 1/2/4/8 connections. The download
+probe `experiments/probe-download.mjs` could not finish because the path degraded during the run; rerun it later.
+
 ## Defects found by the tests (kept so they are not reintroduced)
 
 - Two chunks of the same file arriving at once lost one range: the per-file lock was created per request instead of being
