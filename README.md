@@ -31,7 +31,7 @@ that kept dropping), extracted here so it can be experimented on in isolation an
 ```
 upload-engine            protocol: types, defaults, byte-range arithmetic (pure)
 upload-engine/server     Staging (the folder logic) + createUploadRouter (Express adapter)
-upload-engine/client     uploadPackage, AdaptiveController, browser transports (XHR with progress, fetch)
+upload-engine/client     uploadPackage, resilientRequest, AdaptiveController, browser transports (XHR with progress, fetch)
 upload-engine/client/node  Node transport (node:http with backpressure-paced progress)
 ```
 
